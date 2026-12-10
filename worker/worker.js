@@ -1,18 +1,16 @@
 /**
- * NBA Stats — shared favorites sync Worker.
+ * NBA Stats — shared favorites sync Worker (Cloudflare KV version).
  *
- * Stores one shared favorites list as `favorites.json` on the repo's `data`
- * branch, via the GitHub Contents API. The GitHub token lives ONLY here as a
- * Worker secret (GH_TOKEN) — never in the public app.
+ * Stores one shared favorites list in Cloudflare KV. No GitHub token, no expiry.
  *
  *   GET  /  -> { players: [...], teams: [...] }
  *   POST /  with { players, teams }  -> saves and returns the stored list
  *
- * Config (wrangler.jsonc vars): REPO, BRANCH, FILE_PATH, ALLOW_ORIGIN
- * Secret: GH_TOKEN  (fine-grained PAT, Contents: Read and write on the repo)
+ * Binding: FAVORITES (KV namespace)
+ * Var: ALLOW_ORIGIN (comma-separated allowlist of origins)
  */
 
-const GH = "https://api.github.com";
+const KEY = "favorites";
 
 // ALLOW_ORIGIN may be a comma-separated allowlist; we reflect the matching origin.
 function pickOrigin(request, env) {
@@ -37,15 +35,6 @@ function json(body, origin, status = 200) {
   });
 }
 
-function ghHeaders(env) {
-  return {
-    "Authorization": `Bearer ${env.GH_TOKEN}`,
-    "Accept": "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "nba-stats-sync-worker",
-  };
-}
-
 // Keep only sane string ids, deduped and capped — basic abuse guard.
 function clean(arr) {
   if (!Array.isArray(arr)) return [];
@@ -58,27 +47,10 @@ function clean(arr) {
   return [...seen];
 }
 
-async function readFile(env) {
-  const url = `${GH}/repos/${env.REPO}/contents/${env.FILE_PATH}?ref=${env.BRANCH}`;
-  const r = await fetch(url, { headers: ghHeaders(env) });
-  if (r.status === 404) return { data: { players: [], teams: [] }, sha: null };
-  if (!r.ok) throw new Error(`read ${r.status}`);
-  const meta = await r.json();
-  let data = { players: [], teams: [] };
-  try { data = JSON.parse(atob((meta.content || "").replace(/\n/g, ""))); } catch {}
-  return { data, sha: meta.sha };
-}
-
-async function writeFile(env, data, sha) {
-  const url = `${GH}/repos/${env.REPO}/contents/${env.FILE_PATH}`;
-  const body = {
-    message: "Update shared favorites",
-    content: btoa(JSON.stringify(data, null, 2)),
-    branch: env.BRANCH,
-  };
-  if (sha) body.sha = sha;
-  const r = await fetch(url, { method: "PUT", headers: ghHeaders(env), body: JSON.stringify(body) });
-  if (!r.ok) throw new Error(`write ${r.status} ${await r.text()}`);
+async function readFavorites(env) {
+  const raw = await env.FAVORITES.get(KEY);
+  if (!raw) return { players: [], teams: [] };
+  try { return JSON.parse(raw); } catch { return { players: [], teams: [] }; }
 }
 
 export default {
@@ -87,14 +59,13 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders(origin) });
     try {
       if (request.method === "GET") {
-        const { data } = await readFile(env);
+        const data = await readFavorites(env);
         return json({ players: clean(data.players), teams: clean(data.teams) }, origin);
       }
       if (request.method === "POST") {
         const incoming = await request.json().catch(() => ({}));
         const data = { players: clean(incoming.players), teams: clean(incoming.teams) };
-        const { sha } = await readFile(env);   // current sha for a safe update
-        await writeFile(env, data, sha);
+        await env.FAVORITES.put(KEY, JSON.stringify(data));
         return json(data, origin);
       }
       return json({ error: "method not allowed" }, origin, 405);

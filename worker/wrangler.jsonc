@@ -2,13 +2,13 @@
   "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
   "name": "nba-stats-sync",
   "main": "worker.js",
-  "compatibility_date": "2026-06-20",
-  // Shared-favorites storage location. GH_TOKEN is a SECRET (set via `wrangler secret put GH_TOKEN`).
+  "compatibility_date": "2026-12-01",
+  // Shared favorites live in Cloudflare KV — no GitHub token needed.
   "vars": {
-    "REPO": "bdmalley8/nba-stats",
-    "BRANCH": "data",
-    "FILE_PATH": "favorites.json",
     "ALLOW_ORIGIN": "https://bdmalley8.github.io,http://localhost:4178"
   },
+  "kv_namespaces": [
+    { "binding": "FAVORITES", "id": "138ecd3c628a4501959407ec3eab05fc" }
+  ],
   "observability": { "enabled": true }
 }
